@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>KOPPE</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b0d12'/%3E%3Ctext x='32' y='45' font-family='Arial' font-size='40' font-weight='700' text-anchor='middle' fill='%23f0f2f8'%3EK%3C/text%3E%3C/svg%3E">
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;900&family=JetBrains+Mono:wght@400;500&display=swap');
 
@@ -114,7 +115,7 @@
     border-bottom: 1px solid var(--border);
   }
   .dep-table tbody tr td {
-    padding: 14px 0;
+    padding: clamp(8px, 1.4vh, 14px) 0;
     font-size: 19px;
     font-weight: 400;
     vertical-align: middle;
@@ -182,7 +183,7 @@
     line-height: 1;
   }
 
-  .loading-row td {
+  .dep-table tbody tr.loading-row td {
     padding: 35px 0;
     color: var(--muted);
     font-size: 15px;
@@ -520,18 +521,31 @@
 
 <script>
 // ─── CLOCK ───────────────────────────────────────────────────
-const DAYS = ['Sonntag','Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag'];
-const MONTHS = ['Januar','Februar','März','April','Mai','Juni','Juli','August','September','Oktober','November','Dezember'];
+const TIME_ZONE = 'Europe/Berlin';
+const clockFormatter = new Intl.DateTimeFormat('de-DE', {
+  timeZone: TIME_ZONE,
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23'
+});
+const dateFormatter = new Intl.DateTimeFormat('de-DE', {
+  timeZone: TIME_ZONE,
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric'
+});
 
 function updateClock() {
   const now = new Date();
-  const h = String(now.getHours()).padStart(2,'0');
-  const m = String(now.getMinutes()).padStart(2,'0');
-  const s = String(now.getSeconds()).padStart(2,'0');
-  document.getElementById('clock').textContent = h + ':' + m;
-  document.getElementById('clock-sec').textContent = s;
-  document.getElementById('date-text').textContent =
-    DAYS[now.getDay()] + ', ' + now.getDate() + '. ' + MONTHS[now.getMonth()] + ' ' + now.getFullYear();
+  const parts = {};
+  for (const part of clockFormatter.formatToParts(now)) {
+    parts[part.type] = part.value;
+  }
+  document.getElementById('clock').textContent = parts.hour + ':' + parts.minute;
+  document.getElementById('clock-sec').textContent = parts.second;
+  document.getElementById('date-text').textContent = dateFormatter.format(now);
 }
 updateClock();
 setInterval(updateClock, 1000);
@@ -625,7 +639,7 @@ fetchWeather();
 setInterval(fetchWeather, 10 * 60 * 1000);
 
 
-// ─── DEPARTURES (MIT GEFILTERTER TEXT-SUCHE & CORS-PROXY) ───
+// ─── DEPARTURES (MIT GEFILTERTER TEXT-SUCHE & API-FALLBACK) ───
 const STOP_NAME = 'Unter den Birken';
 
 function getLineClass(line, product) {
@@ -638,8 +652,15 @@ function getLineClass(line, product) {
   }
 }
 
+const departureTimeFormatter = new Intl.DateTimeFormat('de-DE', {
+  timeZone: TIME_ZONE,
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23'
+});
+
 function formatClockTime(dateObj) {
-  return String(dateObj.getHours()).padStart(2,'0') + ':' + String(dateObj.getMinutes()).padStart(2,'0');
+  return departureTimeFormatter.format(dateObj);
 }
 
 function escapeHtml(value) {
@@ -652,26 +673,49 @@ function escapeHtml(value) {
   }[char]));
 }
 
+const API_BASES = [
+  'https://v6.bvg.transport.rest',
+  'https://v6.vbb.transport.rest'
+];
+const API_TIMEOUT_MS = 6000;
+
+async function fetchJson(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchDepsFromBase(base) {
+  const stations = await fetchJson(base + '/locations?query=' + encodeURIComponent(STOP_NAME) + '&results=1');
+  if (!Array.isArray(stations) || stations.length === 0) throw new Error('Haltestelle nicht gefunden');
+  const stopId = stations[0].id;
+  const d = await fetchJson(`${base}/stops/${stopId}/departures?duration=90&results=40`);
+  const deps = d.departures || d;
+  if (!Array.isArray(deps)) throw new Error('Ungültige Abfahrtsdaten');
+  return deps;
+}
+
 async function fetchDepartures() {
   const depBody = document.getElementById('dep-body');
   try {
-    const baseLocationUrl = 'https://v6.vbb.transport.rest/locations?query=' + encodeURIComponent(STOP_NAME) + '&results=1';
-    
-    const stationRes = await fetch(baseLocationUrl);
-    if (!stationRes.ok) throw new Error('HTTP ' + stationRes.status);
-    
-    const stations = await stationRes.json();
-    if (!Array.isArray(stations) || stations.length === 0) throw new Error('Haltestelle nicht gefunden');
-    const stopId = stations[0].id;
+    let deps = null;
+    let lastError = null;
+    for (const base of API_BASES) {
+      try {
+        deps = await fetchDepsFromBase(base);
+        break;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    if (!deps) throw lastError || new Error('Abfahrtsdaten nicht verfügbar');
 
-    const baseDepUrl = `https://v6.vbb.transport.rest/stops/${stopId}/departures?duration=90&results=40`;
-    const res = await fetch(baseDepUrl);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    
-    const d = await res.json();
-    const deps = d.departures || d;
-
-    if (!Array.isArray(deps)) throw new Error('Ungültige Abfahrtsdaten');
     if (deps.length === 0) {
       depBody.innerHTML =
         '<tr class="loading-row"><td colspan="3" style="color:var(--muted)">Keine Abfahrten in den nächsten 90 Min</td></tr>';
@@ -773,6 +817,7 @@ function changeBgColor(color, save = true) {
   } catch (e) {
     console.warn('Hintergrundfarbe konnte nicht gespeichert werden.', e);
   }
+  document.getElementById('bgPalette').classList.remove('show');
 }
 
 // Gespeicherte Farbe laden

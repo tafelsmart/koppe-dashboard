@@ -515,7 +515,7 @@
     <div class="bg-dot" style="background: #581c87;" title="Muted Purple" onclick="changeBgColor('#581c87')"></div>
     <div class="bg-dot" style="background: #7c2d12;" title="Terrakotta" onclick="changeBgColor('#7c2d12')"></div>
   </div>
-  <button class="bg-switcher-btn" id="bgToggleBtn" onclick="toggleBgPalette()">🎨</button>
+  <button type="button" class="bg-switcher-btn" id="bgToggleBtn" onclick="toggleBgPalette()" aria-label="Hintergrundfarbe wählen" title="Hintergrundfarbe wählen">🎨</button>
 </div>
 
 <script>
@@ -543,19 +543,22 @@ const LAT = 52.4453, LON = 13.5764;
 const WMO_ICONS = {
   0: '☀️', 1: '🌤️', 2: '⛅', 3: '☁️',
   45: '🌫️', 48: '🌫️',
-  51: '🌦️', 53: '🌦️', 55: '🌧️',
-  61: '🌧️', 63: '🌧️', 65: '🌧️',
-  71: '🌨️', 73: '🌨️', 75: '❄️',
-  80: '🌦️', 81: '🌧️', 82: '⛈️',
+  51: '🌦️', 53: '🌦️', 55: '🌧️', 56: '🌦️', 57: '🌧️',
+  61: '🌧️', 63: '🌧️', 65: '🌧️', 66: '🌧️', 67: '🌧️',
+  71: '🌨️', 73: '🌨️', 75: '❄️', 77: '❄️',
+  80: '🌦️', 81: '🌧️', 82: '⛈️', 85: '🌨️', 86: '🌨️',
   95: '⛈️', 96: '⛈️', 99: '⛈️'
 };
 const WMO_DESC = {
   0: 'Klarer Himmel', 1: 'Überwiegend klar', 2: 'Teilweise bewölkt', 3: 'Bedeckt',
   45: 'Nebel', 48: 'Gefriernebel',
   51: 'Leichter Nieselregen', 53: 'Nieselregen', 55: 'Starker Nieselregen',
+  56: 'Leichter gefrierender Nieselregen', 57: 'Starker gefrierender Nieselregen',
   61: 'Leichter Regen', 63: 'Regen', 65: 'Starker Regen',
-  71: 'Leichter Schneefall', 73: 'Schneefall', 75: 'Starker Schneefall',
+  66: 'Leichter gefrierender Regen', 67: 'Starker gefrierender Regen',
+  71: 'Leichter Schneefall', 73: 'Schneefall', 75: 'Starker Schneefall', 77: 'Schneegriesel',
   80: 'Leichte Regenschauer', 81: 'Regenschauer', 82: 'Starke Regenschauer',
+  85: 'Leichte Schneeschauer', 86: 'Starke Schneeschauer',
   95: 'Gewitter', 96: 'Gewitter mit Hagel', 99: 'Starkes Gewitter'
 };
 
@@ -564,8 +567,9 @@ async function fetchWeather() {
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}` +
       `&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m,precipitation,uv_index` +
       `&hourly=temperature_2m,weather_code,precipitation_probability` +
-      `&timezone=Europe%2FBerlin&forecast_days=1&wind_speed_unit=kmh`;
+      `&timezone=Europe%2FBerlin&forecast_days=2&wind_speed_unit=kmh`;
     const res = await fetch(url);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
     const d = await res.json();
     const c = d.current;
 
@@ -578,13 +582,21 @@ async function fetchWeather() {
     document.getElementById('w-uv').textContent = Math.round(c.uv_index);
     document.getElementById('w-precip').textContent = c.precipitation.toFixed(1) + ' mm';
 
-    const nowH = new Date().getHours();
     const hourlyTimes = d.hourly.time;
     const hourlyRain = d.hourly.precipitation_probability;
     const hourlyTemp = d.hourly.temperature_2m;
     const hourlyCode = d.hourly.weather_code;
-    const nowIdx = hourlyTimes.findIndex(t => new Date(t).getHours() === nowH);
-    const rainPct = nowIdx >= 0 ? Math.round(hourlyRain[nowIdx]) : 0;
+    // Open-Meteo returns local Berlin timestamps without an offset.
+    // Match the full date + hour from current.time so midnight works.
+    const currentHourKey = (c.time || '').slice(0, 13);
+    let nowIdx = hourlyTimes.findIndex(t => t.slice(0, 13) === currentHourKey);
+    if (nowIdx < 0) {
+      const nowHour = String(new Date().getHours()).padStart(2, '0');
+      nowIdx = hourlyTimes.findIndex(t => t.slice(11, 13) === nowHour);
+    }
+    const rainPct = nowIdx >= 0 && Number.isFinite(hourlyRain[nowIdx])
+      ? Math.round(hourlyRain[nowIdx])
+      : 0;
 
     document.getElementById('w-rain').textContent = rainPct + '%';
     document.getElementById('rain-bar').style.width = rainPct + '%';
@@ -594,8 +606,7 @@ async function fetchWeather() {
     for (let i = 0; i < 7; i++) {
       const idx = start + i;
       if (idx >= hourlyTimes.length) break;
-      const t = new Date(hourlyTimes[idx]);
-      const label = i === 0 ? 'Jetzt' : t.getHours().toString().padStart(2,'0') + ':00';
+      const label = i === 0 ? 'Jetzt' : hourlyTimes[idx].slice(11, 16);
       cards.push(`
         <div class="hour-card ${i===0?'now':''}">
           <div class="hour-time">${label}</div>
@@ -631,32 +642,37 @@ function formatClockTime(dateObj) {
   return String(dateObj.getHours()).padStart(2,'0') + ':' + String(dateObj.getMinutes()).padStart(2,'0');
 }
 
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, char => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[char]));
+}
+
 async function fetchDepartures() {
   const depBody = document.getElementById('dep-body');
   try {
-    const proxy = 'https://cors-anywhere.herokuapp.com/';
     const baseLocationUrl = 'https://v6.vbb.transport.rest/locations?query=' + encodeURIComponent(STOP_NAME) + '&results=1';
     
-    let stationRes = await fetch(baseLocationUrl);
-    if (!stationRes.ok) {
-      stationRes = await fetch(proxy + baseLocationUrl);
-    }
+    const stationRes = await fetch(baseLocationUrl);
+    if (!stationRes.ok) throw new Error('HTTP ' + stationRes.status);
     
     const stations = await stationRes.json();
-    if (!stations || stations.length === 0) throw new Error('Haltestelle nicht gefunden');
+    if (!Array.isArray(stations) || stations.length === 0) throw new Error('Haltestelle nicht gefunden');
     const stopId = stations[0].id;
 
     const baseDepUrl = `https://v6.vbb.transport.rest/stops/${stopId}/departures?duration=90&results=40`;
-    let res = await fetch(baseDepUrl);
-    if (!res.ok) {
-      res = await fetch(proxy + baseDepUrl);
-    }
+    const res = await fetch(baseDepUrl);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     
     const d = await res.json();
     const deps = d.departures || d;
 
-    if (!deps || deps.length === 0) {
+    if (!Array.isArray(deps)) throw new Error('Ungültige Abfahrtsdaten');
+    if (deps.length === 0) {
       depBody.innerHTML =
         '<tr class="loading-row"><td colspan="3" style="color:var(--muted)">Keine Abfahrten in den nächsten 90 Min</td></tr>';
       return;
@@ -673,14 +689,17 @@ async function fetchDepartures() {
       return matchesKopenick || matchesWeissensee;
     });
 
-    if (filteredDeps.length === 0) {
+    const matchingDeps = filteredDeps.filter(dep => {
+      const when = dep.when || dep.plannedWhen;
+      return when && Number.isFinite(new Date(when).getTime());
+    });
+    if (matchingDeps.length === 0) {
       depBody.innerHTML =
         '<tr class="loading-row"><td colspan="3" style="color:var(--muted)">Keine passenden Fahrten gefunden</td></tr>';
       return;
     }
 
-    const rows = filteredDeps
-      .filter(dep => dep.when || dep.plannedWhen)
+    const rows = matchingDeps
       .slice(0, 7)
       .map(dep => {
         const when = dep.when || dep.plannedWhen;
@@ -707,8 +726,8 @@ async function fetchDepartures() {
         const delayHtml = delay > 0 ? `+${delay} min` : '&nbsp;';
 
         return `<tr>
-          <td><span class="line-badge ${css}">${name}</span></td>
-          <td class="dest-col">${rawDir}</td>
+          <td><span class="line-badge ${css}">${escapeHtml(name)}</span></td>
+          <td class="dest-col">${escapeHtml(rawDir)}</td>
           <td>
             <div class="time-container">
               <div class="delay-above">${delayHtml}</div>
@@ -746,15 +765,24 @@ function toggleBgPalette() {
   document.getElementById('bgPalette').classList.toggle('show');
 }
 
-function changeBgColor(color) {
+function changeBgColor(color, save = true) {
   document.documentElement.style.setProperty('--bg', color);
-  localStorage.setItem('selectedDashboardBg', color);
+  if (!save) return;
+  try {
+    localStorage.setItem('selectedDashboardBg', color);
+  } catch (e) {
+    console.warn('Hintergrundfarbe konnte nicht gespeichert werden.', e);
+  }
 }
 
 // Gespeicherte Farbe laden
-const savedBg = localStorage.getItem('selectedDashboardBg');
-if (savedBg) {
-  changeBgColor(savedBg);
+try {
+  const savedBg = localStorage.getItem('selectedDashboardBg');
+  if (savedBg) {
+    changeBgColor(savedBg, false);
+  }
+} catch (e) {
+  console.warn('Gespeicherte Hintergrundfarbe konnte nicht geladen werden.', e);
 }
 
 // Schließen der Palette, wenn man außerhalb klickt
